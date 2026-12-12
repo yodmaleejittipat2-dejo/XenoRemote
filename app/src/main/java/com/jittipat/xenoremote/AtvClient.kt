@@ -78,7 +78,9 @@ class AtvClient(
     private val store: Store,
     private val cb: ClientCallback,
 ) : TvClient {
+    override val caps: Set<Cap> = emptySet()
     @Volatile private var closed = false
+    @Volatile private var started = false
     @Volatile private var sock: SSLSocket? = null
     @Volatile private var out: OutputStream? = null
     private val writer = Executors.newSingleThreadExecutor()
@@ -122,13 +124,32 @@ class AtvClient(
                     val info = Pb.vint(3, 1) + Pb.str(4, "1") + Pb.str(5, "atvremote") + Pb.str(6, "1.0.0")
                     write(Pb.bytes(1, Pb.vint(1, active) + Pb.bytes(2, info)))
                     activeFeatures = active
+                    Pb.parse(f.data).firstOrNull { it.num == 2 }?.let { di ->
+                        val p = Pb.parse(di.data)
+                        val m = LinkedHashMap<String, String>()
+                        p.firstOrNull { it.num == 2 }?.let { m["VENDOR"] = String(it.data, Charsets.UTF_8) }
+                        p.firstOrNull { it.num == 1 }?.let { m["MODEL"] = String(it.data, Charsets.UTF_8) }
+                        p.firstOrNull { it.num == 6 }?.let { m["REMOTE SVC"] = String(it.data, Charsets.UTF_8) }
+                        if (m.isNotEmpty()) cb.onInfo(m)
+                    }
                 }
                 2 -> write(Pb.bytes(2, Pb.vint(1, if (activeFeatures != 0L) activeFeatures else 615L))) // set_active
                 8 -> { // ping
                     val v = Pb.parse(f.data).firstOrNull { it.num == 1 }?.v ?: 0L
                     write(Pb.bytes(9, Pb.vint(1, v)))
                 }
-                40 -> cb.onState(ConnState.CONNECTED)
+                40 -> {
+                    val on = Pb.parse(f.data).firstOrNull { it.num == 1 }?.v == 1L
+                    cb.onPower(on)
+                    if (!started) { started = true; cb.onState(ConnState.CONNECTED) }
+                }
+                50 -> {
+                    val p = Pb.parse(f.data)
+                    val max = p.firstOrNull { it.num == 6 }?.v ?: 0L
+                    val lvl = p.firstOrNull { it.num == 7 }?.v ?: 0L
+                    val mu = (p.firstOrNull { it.num == 8 }?.v ?: 0L) == 1L
+                    if (max > 0) cb.onVolume(lvl.toInt(), max.toInt(), mu)
+                }
                 20 -> { // ime_key_inject
                     val p = Pb.parse(f.data)
                     p.firstOrNull { it.num == 1 }?.let { a ->
@@ -162,8 +183,14 @@ class AtvClient(
     override fun send(key: Key) = keyCode(key.atv)
     override fun backspace() = keyCode(67)
 
-    override fun launch(app: AppShortcut) {
-        write(Pb.bytes(90, Pb.str(1, app.atvLink)))
+    override fun launch(app: AppShortcut) = launchId(app.atvLink)
+
+    override fun launchId(id: String) {
+        write(Pb.bytes(90, Pb.str(1, id)))
+    }
+
+    override fun switchInput(id: String) {
+        id.toIntOrNull()?.let { keyCode(it) }
     }
 
     override fun text(s: String) {

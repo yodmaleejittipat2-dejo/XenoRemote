@@ -1,6 +1,7 @@
 package com.jittipat.xenoremote
 
 import android.app.Application
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -12,8 +13,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed class UpdState {
     object Idle : UpdState()
@@ -32,6 +35,7 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
 
     var screen by mutableStateOf(Screen.HOME)
         private set
+    private var backScreen = Screen.HOME
     var devices by mutableStateOf(store.devices())
         private set
     var found by mutableStateOf<List<TvDevice>>(emptyList())
@@ -53,14 +57,57 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
         private set
     val versionText: String = try { "v${Updater.installedName(app)} (build ${Updater.installedCode(app)})" } catch (_: Exception) { "" }
 
+    // ธีม / ตั้งค่า
+    var theme by mutableStateOf(runCatching { ThemeId.valueOf(store.theme ?: "") }.getOrDefault(ThemeId.HACKER))
+        private set
+    var haptic by mutableStateOf(store.haptic)
+        private set
+    var bootFx by mutableStateOf(store.bootFx)
+        private set
+    var booting by mutableStateOf(false)
+        private set
+
+    // ข้อมูลทีวีที่เชื่อมอยู่
+    var info by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var volume by mutableStateOf<Triple<Int, Int, Boolean>?>(null)
+        private set
+    var power by mutableStateOf<Boolean?>(null)
+        private set
+    var tvApps by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+    var tvInputs by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+    var caps by mutableStateOf<Set<Cap>>(emptySet())
+        private set
+
+    var macros by mutableStateOf(store.macros())
+        private set
+    var macroRunning by mutableStateOf<String?>(null)
+        private set
+    var castStatus by mutableStateOf("")
+        private set
+    var casting by mutableStateOf(false)
+        private set
+    var bcStatus by mutableStateOf("")
+        private set
+
     private var client: TvClient? = null
     private var retry: Job? = null
     private var pairing: AtvPairing? = null
     private var gen = 0
     private var sslFails = 0
     private var foreground = true
+    private var macroJob: Job? = null
+    private var castJob: Job? = null
+    private var server: PhotoServer? = null
+    private var caster: AtvCaster? = null
+    private var screenIsOff = false
 
     init {
+        Theme.current = theme
+        Theme.haptic = haptic
+        booting = bootFx && theme != ThemeId.CLEAN
         val last = store.last
         val d = devices.firstOrNull { it.ip == last }
         if (d != null) connect(d)
@@ -73,6 +120,27 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     }
 
     private fun refresh() { devices = store.devices() }
+
+    // ---------- ตั้งค่า ----------
+    fun openSettings() {
+        if (screen != Screen.SETTINGS) backScreen = screen
+        screen = Screen.SETTINGS
+    }
+
+    fun closeSettings() {
+        screen = backScreen
+        if (screen == Screen.REMOTE && conn != ConnState.CONNECTED) startClient()
+    }
+
+    fun setThemeId(t: ThemeId) {
+        theme = t
+        Theme.current = t
+        store.theme = t.name
+    }
+
+    fun changeHaptic(v: Boolean) { haptic = v; Theme.haptic = v; store.haptic = v }
+    fun changeBootFx(v: Boolean) { bootFx = v; store.bootFx = v }
+    fun bootDone() { booting = false }
 
     // ---------- เลือก / เพิ่มทีวี ----------
     fun connect(d: TvDevice) {
@@ -108,6 +176,8 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     }
 
     fun goHome() {
+        stopCast()
+        macroJob?.cancel(); macroRunning = null
         stopClient()
         pairing?.close(); pairing = null
         conn = ConnState.IDLE
@@ -126,6 +196,13 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- การเชื่อมต่อ ----------
+    private fun handshake() = ctx.assets.open("handshake.json").bufferedReader().use { it.readText() }
+
+    private fun makeClient(d: TvDevice, cb: ClientCallback): TvClient = when (d.type) {
+        TvType.LG -> LgClient(d, handshake(), cb)
+        TvType.TCL -> AtvClient(d, store, cb)
+    }
+
     private fun stopClient() {
         retry?.cancel()
         gen++
@@ -139,20 +216,24 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
         client?.close()
         client = null
         conn = ConnState.CONNECTING
+        info = emptyMap(); volume = null; power = null; tvApps = emptyList(); tvInputs = emptyList()
         val g = ++gen
         val cb = object : ClientCallback {
-            override fun onState(s: ConnState, msg: String) { main.post { if (g == gen) handleState(s, msg) } }
-            override fun onKey(key: String) { main.post { if (g == gen) saveKey(key) } }
-            override fun onMacs(macs: List<String>) { main.post { if (g == gen) saveMacs(macs) } }
+            fun post(f: () -> Unit) { main.post { if (g == gen) f() } }
+            override fun onState(s: ConnState, msg: String) = post { handleState(s, msg) }
+            override fun onKey(key: String) = post { saveKey(key) }
+            override fun onMacs(macs: List<String>) = post { saveMacs(macs) }
+            override fun onInfo(info: Map<String, String>) = post { this@RemoteVM.info = this@RemoteVM.info + info }
+            override fun onVolume(level: Int, max: Int, muted: Boolean) = post { volume = Triple(level, max, muted) }
+            override fun onApps(apps: List<Pair<String, String>>) = post { tvApps = apps }
+            override fun onInputs(inputs: List<Pair<String, String>>) = post { tvInputs = inputs }
+            override fun onPower(on: Boolean) = post { power = on }
+            override fun onError(msg: String) = post { log("> $msg") }
         }
-        client = when (d.type) {
-            TvType.LG -> {
-                val json = ctx.assets.open("handshake.json").bufferedReader().use { it.readText() }
-                LgClient(d, json, cb)
-            }
-            TvType.TCL -> AtvClient(d, store, cb)
-        }
-        client?.connect()
+        val c = makeClient(d, cb)
+        client = c
+        caps = c.caps
+        c.connect()
     }
 
     private fun handleState(s: ConnState, msg: String) {
@@ -206,7 +287,7 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     }
 
     private fun saveMacs(macs: List<String>) {
-        current?.let { update(it.copy(macs = macs)) }
+        current?.let { if (it.macs != macs) update(it.copy(macs = macs)) }
     }
 
     fun onForeground(fg: Boolean) {
@@ -215,7 +296,7 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
             if (screen == Screen.REMOTE && current != null && client == null) startClient()
         } else {
             retry?.cancel()
-            if (screen == Screen.REMOTE) { gen++; client?.close(); client = null; conn = ConnState.IDLE }
+            if (screen == Screen.REMOTE && !casting) { gen++; client?.close(); client = null; conn = ConnState.IDLE }
         }
     }
 
@@ -288,8 +369,181 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     }
 
     fun launch(a: AppShortcut) { log("> เปิดแอป ${a.label}"); client?.launch(a) }
+    fun launchId(id: String, label: String) { log("> เปิดแอป $label"); client?.launchId(id) }
+    fun launchPackage(pkg: String) {
+        val p = pkg.trim()
+        if (p.isNotEmpty()) launchId("market://launch?id=$p", p)
+    }
     fun sendText(s: String) { client?.text(s) }
     fun backspace() { client?.backspace() }
+    fun pointerMove(dx: Int, dy: Int) { client?.pointerMove(dx, dy) }
+    fun pointerClick() { client?.pointerClick() }
+    fun switchInput(id: String, label: String) { log("> สลับไป $label"); client?.switchInput(id) }
+    fun toast(msg: String) {
+        if (msg.isBlank()) return
+        log("> ยิงข้อความขึ้นจอ: $msg")
+        client?.toast(msg)
+    }
+    fun screenOff(off: Boolean) {
+        screenIsOff = off
+        log(if (off) "> ดับจอ (เสียงยังเล่นอยู่)" else "> เปิดจอ")
+        client?.screenOff(off)
+    }
+
+    // ---------- Macro ----------
+    fun saveMacro(m: Macro) {
+        val list = macros.filter { it.name != m.name } + m
+        macros = list
+        store.saveMacros(list)
+    }
+
+    fun deleteMacro(m: Macro) {
+        macros = macros.filter { it.name != m.name }
+        store.saveMacros(macros)
+    }
+
+    fun runMacro(m: Macro) {
+        macroJob?.cancel()
+        macroJob = viewModelScope.launch {
+            macroRunning = m.name
+            log("> RUN MACRO // ${m.name}")
+            for (st in m.steps) {
+                val t = st.substringBefore(':')
+                val v = st.substringAfter(':', "")
+                when (t) {
+                    "W" -> {
+                        if (conn != ConnState.CONNECTED) {
+                            key(Key.POWER)
+                            withTimeoutOrNull(25_000) { while (conn != ConnState.CONNECTED) delay(300) }
+                        } else if (power == false) {
+                            client?.send(Key.POWER)
+                        }
+                    }
+                    "D" -> delay(v.toLongOrNull() ?: 1000L)
+                    "K" -> runCatching { Key.valueOf(v) }.getOrNull()?.let { key(it) }
+                    "A" -> ATV_APPS.firstOrNull { it.label == v }?.let { launch(it) }
+                    "T" -> sendText(v)
+                }
+                delay(350)
+            }
+            macroRunning = null
+        }
+    }
+
+    // ---------- คุมทุกเครื่อง ----------
+    fun broadcast(action: String, msg: String = "") {
+        val targets = devices.filter { (it.type == TvType.TCL && it.paired) || (it.type == TvType.LG && it.clientKey.isNotBlank()) }
+        if (targets.isEmpty()) { bcStatus = "ยังไม่มีทีวีที่จับคู่ไว้"; return }
+        bcStatus = "กำลังยิงคำสั่งไป ${targets.size} เครื่อง…"
+        var done = 0
+        var ok = 0
+        targets.forEach { d ->
+            var c: TvClient? = null
+            var finished = false
+            var isOn: Boolean? = null
+            fun finish(success: Boolean) {
+                if (finished) return
+                finished = true
+                done++
+                if (success) ok++
+                val cc = c
+                main.postDelayed({ cc?.close() }, 1500)
+                bcStatus = if (done == targets.size) "เสร็จ: สำเร็จ $ok จาก ${targets.size} เครื่อง" else "สำเร็จ $ok/${targets.size} …"
+            }
+            val cb = object : ClientCallback {
+                override fun onPower(on: Boolean) { main.post { isOn = on } }
+                override fun onState(s: ConnState, msg2: String) {
+                    main.post {
+                        when (s) {
+                            ConnState.CONNECTED -> {
+                                val cl = c ?: return@post
+                                when (action) {
+                                    "off" -> if (d.type == TvType.LG || isOn != false) cl.send(Key.POWER)
+                                    "mute" -> cl.send(Key.MUTE)
+                                    "home" -> cl.send(Key.HOME)
+                                    "toast" -> cl.toast(msg)
+                                }
+                                finish(true)
+                            }
+                            ConnState.OFFLINE, ConnState.DENIED, ConnState.NEED_PAIRING, ConnState.WAIT_APPROVAL -> finish(false)
+                            else -> {}
+                        }
+                    }
+                }
+            }
+            try {
+                c = makeClient(d, cb)
+                c?.connect()
+                main.postDelayed({ finish(false) }, 10_000)
+            } catch (_: Exception) { finish(false) }
+        }
+    }
+
+    // ---------- ส่งรูปขึ้นทีวี ----------
+    fun castPhotos(uris: List<Uri>, delaySec: Int, intervalSec: Int, msg: String) {
+        val d = current ?: return
+        if (d.type == TvType.LG && conn != ConnState.CONNECTED) {
+            castStatus = "ต้องเชื่อมต่อทีวีให้ได้ก่อน (สถานะ ONLINE)"
+            return
+        }
+        castJob?.cancel()
+        server?.stop()
+        casting = true
+        castJob = viewModelScope.launch {
+            castStatus = "กำลังเตรียมรูป ${uris.size} รูป…"
+            val files = withContext(Dispatchers.IO) { PhotoPrep.prepare(ctx, uris) }
+            if (files.isEmpty()) { castStatus = "อ่านรูปไม่ได้"; casting = false; return@launch }
+            val ip = Scanner.localIp(ctx)
+            if (ip == null) { castStatus = "มือถือยังไม่ได้ต่อไวไฟ"; casting = false; return@launch }
+            val srv = PhotoServer(files, intervalSec)
+            try { withContext(Dispatchers.IO) { srv.start() } } catch (e: Exception) {
+                castStatus = "เปิดเซิร์ฟเวอร์ไม่ได้: ${e.message}"; casting = false; return@launch
+            }
+            server = srv
+            for (s in delaySec downTo 1) { castStatus = "⏱ ยิงขึ้นจอใน $s วินาที…"; delay(1000) }
+            log("> CAST ${files.size} รูป → ${d.name}")
+            when (d.type) {
+                TvType.LG -> {
+                    if (msg.isNotBlank()) { client?.toast(msg); delay(600) }
+                    client?.openUrl(srv.pageUrl(ip))
+                    castStatus = "ขึ้นจอแล้ว 👽 (กด BACK บนรีโมตหรือ 'หยุด' เพื่อปิด)"
+                }
+                TvType.TCL -> {
+                    val cs = caster ?: try { AtvCaster(ctx).also { caster = it } } catch (e: Exception) {
+                        castStatus = "มือถือนี้ใช้ Google Cast ไม่ได้ (ไม่มี Google Play services)"
+                        casting = false; return@launch
+                    }
+                    var i = 0
+                    while (isActive) {
+                        cs.show(d.ip, srv.url(ip, i)) { st -> castStatus = st }
+                        if (files.size == 1) break
+                        delay(intervalSec.coerceAtLeast(3) * 1000L)
+                        i = (i + 1) % files.size
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopCast() {
+        castJob?.cancel()
+        castJob = null
+        if (casting) {
+            if (current?.type == TvType.LG) client?.closeUrl()
+            caster?.stop()
+        }
+        server?.stop()
+        server = null
+        casting = false
+        castStatus = ""
+    }
+
+    override fun onCleared() {
+        castJob?.cancel()
+        server?.stop()
+        client?.close()
+        super.onCleared()
+    }
 
     // ---------- อัปเดตแอป ----------
     fun checkUpdate(silent: Boolean = false) {

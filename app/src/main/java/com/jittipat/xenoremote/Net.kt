@@ -95,6 +95,36 @@ class Store(ctx: Context) {
         if (last == ip) last = null
     }
 
+    var theme: String?
+        get() = sp.getString("theme", null)
+        set(v) { sp.edit().putString("theme", v).apply() }
+
+    var haptic: Boolean
+        get() = sp.getBoolean("haptic", true)
+        set(v) { sp.edit().putBoolean("haptic", v).apply() }
+
+    var bootFx: Boolean
+        get() = sp.getBoolean("bootfx", true)
+        set(v) { sp.edit().putBoolean("bootfx", v).apply() }
+
+    fun macros(): List<Macro> {
+        if (!sp.contains("macros")) return DEFAULT_MACROS
+        return try {
+            val arr = JSONArray(sp.getString("macros", "[]"))
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val st = o.getJSONArray("steps")
+                Macro(o.getString("name"), (0 until st.length()).map { st.getString(it) })
+            }
+        } catch (_: Exception) { DEFAULT_MACROS }
+    }
+
+    fun saveMacros(list: List<Macro>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("name", it.name).put("steps", JSONArray(it.steps))) }
+        sp.edit().putString("macros", arr.toString()).apply()
+    }
+
     var last: String?
         get() = sp.getString("last", null)
         set(v) { sp.edit().putString("last", v).apply() }
