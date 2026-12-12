@@ -230,6 +230,8 @@ fun HomeScreen(vm: RemoteVM) {
         T("ระบบแทรกซึมทีวีจากต่างดาว // TV INFILTRATION TERMINAL", size = 11.sp, color = C.cyan,
             align = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
 
+        UpdateSection(vm)
+
         Section("SAVED TARGETS // ทีวีที่บันทึกไว้")
         if (vm.devices.isEmpty()) T("ยังไม่มีทีวี — สแกนหรือเพิ่มด้วย IP ด้านล่าง", size = 12.sp, color = C.dim)
         vm.devices.forEach { d ->
@@ -285,6 +287,49 @@ fun HomeScreen(vm: RemoteVM) {
         Spacer(Modifier.height(8.dp))
         NeonButton("+ เพิ่มและเชื่อมต่อ") { vm.addManual(ip, type) }
         Footer()
+    }
+}
+
+@Composable
+fun UpdateSection(vm: RemoteVM) {
+    val u = vm.upd
+    Spacer(Modifier.height(14.dp))
+    Column(Modifier.fillMaxWidth().panel(if (u is UpdState.Available || u is UpdState.Ready) C.amber else C.dim).padding(12.dp)) {
+        T("SYSTEM UPDATE // อัปเดตแอป", size = 12.sp, color = C.cyan, bold = true)
+        T("เวอร์ชันที่ติดตั้ง ${vm.versionText}", size = 11.sp, color = C.dim)
+        Spacer(Modifier.height(8.dp))
+        when (u) {
+            is UpdState.Idle -> NeonButton("ตรวจหาอัปเดต", color = C.cyan) { vm.checkUpdate() }
+            is UpdState.Checking -> T("กำลังตรวจหาเวอร์ชันใหม่…", size = 13.sp, color = C.amber)
+            is UpdState.UpToDate -> {
+                T("✔ เป็นเวอร์ชันล่าสุดแล้ว", size = 13.sp, color = C.green, bold = true)
+                Spacer(Modifier.height(6.dp))
+                NeonButton("ตรวจอีกครั้ง", color = C.dim) { vm.checkUpdate() }
+            }
+            is UpdState.Available -> {
+                T("มีเวอร์ชันใหม่: ${u.info.versionName}", size = 14.sp, color = C.amber, bold = true, glow = true)
+                if (u.info.notes.isNotBlank()) T(u.info.notes.take(300), size = 11.sp, color = C.text, modifier = Modifier.padding(top = 4.dp))
+                Spacer(Modifier.height(8.dp))
+                NeonButton("⬇ ดาวน์โหลดและติดตั้ง", color = C.amber) { vm.downloadUpdate() }
+            }
+            is UpdState.Downloading -> {
+                T("กำลังดาวน์โหลด… ${u.pct}%", size = 13.sp, color = C.amber, bold = true)
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(8.dp).background(C.dim.copy(alpha = 0.4f))) {
+                    Box(Modifier.fillMaxWidth(u.pct / 100f).height(8.dp).background(C.green))
+                }
+            }
+            is UpdState.Ready -> {
+                T(if (u.hint.isNotEmpty()) u.hint else "ดาวน์โหลดเสร็จ กดติดตั้งในหน้าต่างที่เด้งขึ้นมา", size = 12.sp, color = C.amber)
+                Spacer(Modifier.height(8.dp))
+                NeonButton("ติดตั้งเลย", color = C.amber) { vm.installUpdate() }
+            }
+            is UpdState.Error -> {
+                T(u.msg, size = 12.sp, color = C.red)
+                Spacer(Modifier.height(8.dp))
+                NeonButton("ลองใหม่", color = C.cyan) { vm.checkUpdate() }
+            }
+        }
     }
 }
 

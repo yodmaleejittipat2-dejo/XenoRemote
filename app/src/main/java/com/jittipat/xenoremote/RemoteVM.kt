@@ -15,6 +15,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+sealed class UpdState {
+    object Idle : UpdState()
+    object Checking : UpdState()
+    object UpToDate : UpdState()
+    data class Available(val info: Updater.Info) : UpdState()
+    data class Downloading(val pct: Int) : UpdState()
+    data class Ready(val file: java.io.File, val hint: String = "") : UpdState()
+    data class Error(val msg: String) : UpdState()
+}
+
 class RemoteVM(app: Application) : AndroidViewModel(app) {
     private val ctx = app.applicationContext
     private val store = Store(ctx)
@@ -39,6 +49,9 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     var pairBusy by mutableStateOf(false)
         private set
     val logs = mutableStateListOf<String>()
+    var upd by mutableStateOf<UpdState>(UpdState.Idle)
+        private set
+    val versionText: String = try { "v${Updater.installedName(app)} (build ${Updater.installedCode(app)})" } catch (_: Exception) { "" }
 
     private var client: TvClient? = null
     private var retry: Job? = null
@@ -51,6 +64,7 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
         val last = store.last
         val d = devices.firstOrNull { it.ip == last }
         if (d != null) connect(d)
+        checkUpdate(silent = true)
     }
 
     fun log(s: String) {
@@ -276,4 +290,47 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     fun launch(a: AppShortcut) { log("> เปิดแอป ${a.label}"); client?.launch(a) }
     fun sendText(s: String) { client?.text(s) }
     fun backspace() { client?.backspace() }
+
+    // ---------- อัปเดตแอป ----------
+    fun checkUpdate(silent: Boolean = false) {
+        if (upd is UpdState.Checking || upd is UpdState.Downloading) return
+        if (!silent) upd = UpdState.Checking
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val info = Updater.check()
+                val mine = Updater.installedCode(ctx)
+                withContext(Dispatchers.Main) {
+                    upd = if (info.versionCode > mine) UpdState.Available(info)
+                    else if (silent) UpdState.Idle else UpdState.UpToDate
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    upd = if (silent) UpdState.Idle else UpdState.Error(e.message ?: "ตรวจอัปเดตไม่สำเร็จ")
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate() {
+        val a = upd as? UpdState.Available ?: return
+        upd = UpdState.Downloading(0)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val f = Updater.download(ctx, a.info) { p -> main.post { upd = UpdState.Downloading(p) } }
+                withContext(Dispatchers.Main) { upd = UpdState.Ready(f); installUpdate() }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { upd = UpdState.Error(e.message ?: "ดาวน์โหลดไม่สำเร็จ") }
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val r = upd as? UpdState.Ready ?: return
+        try {
+            val ok = Updater.install(ctx, r.file)
+            upd = if (ok) UpdState.Ready(r.file) else UpdState.Ready(r.file, "เปิดสิทธิ์ “ติดตั้งแอปที่ไม่รู้จัก” ให้แอปนี้ แล้วกลับมากดติดตั้งอีกครั้ง")
+        } catch (e: Exception) {
+            upd = UpdState.Error(e.message ?: "ติดตั้งไม่สำเร็จ")
+        }
+    }
 }

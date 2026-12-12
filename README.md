@@ -1,13 +1,20 @@
 # XENO//REMOTE — รีโมททีวี LG + TCL (Google TV)
 สร้างและพัฒนาโดย Jittipat
 
-## วิธีได้ไฟล์ APK (ไม่ต้องลงโปรแกรมอะไรในคอม)
-1. สมัคร/เข้าสู่ระบบ github.com → กด **New repository** ตั้งชื่ออะไรก็ได้ (เช่น xeno-remote)
-2. แตกไฟล์ zip นี้ แล้วอัปโหลดไฟล์ทั้งหมดขึ้น repo (Add file → Upload files)
-   - **สำคัญ:** ต้องมีโฟลเดอร์ `.github/workflows/build.yml` ด้วย ถ้าโฟลเดอร์ที่ขึ้นต้นด้วยจุดไม่ถูกอัป ให้กด Add file → Create new file แล้วพิมพ์ชื่อ `.github/workflows/build.yml` และคัดลอกเนื้อหาจากไฟล์ build.yml ไปวาง
-3. ไปที่แท็บ **Actions** → เลือก "Build APK" → รอประมาณ 5–8 นาทีจนเป็นเครื่องหมายถูกสีเขียว
-4. กดเข้า run นั้น → ล่างสุดหัวข้อ **Artifacts** → ดาวน์โหลด `XenoRemote-APK` (เป็น zip ข้างในคือไฟล์ .apk)
-5. ส่ง .apk เข้ามือถือ Android → เปิดไฟล์ → อนุญาต "ติดตั้งจากแหล่งที่ไม่รู้จัก" → ติดตั้ง
+## ตั้งค่าครั้งแรก (ทำครั้งเดียว)
+1. อัปโหลดไฟล์ทั้งหมดขึ้น repo (ต้องมี `.github/workflows/build.yml`)
+2. repo ต้องเป็น **Public** (เพื่อให้แอปตรวจอัปเดตได้)
+3. ใส่กุญแจเซ็นแอป: Settings → Secrets and variables → Actions → New repository secret
+   สร้าง `KEYSTORE_PASSWORD` และ `KEYSTORE_BASE64` ตามไฟล์ XenoRemote-signing-secrets.txt
+4. แท็บ Actions → Build APK → Run workflow (หรือ push อะไรก็ได้) รอ 3–8 นาที
+5. แท็บ Code → ขวามือ **Releases** → ดาวน์โหลด `XenoRemote.apk` ติดตั้งในมือถือ
+   (ครั้งแรกต้องลบแอปเวอร์ชันเก่าที่ติดตั้งไว้ก่อน เพราะกุญแจเซ็นเปลี่ยน)
+
+## อัปเดตแอปในครั้งต่อไป
+1. แก้/อัปโหลดไฟล์ใหม่ขึ้น repo (commit ลง main)
+2. รอ Actions build เสร็จ → GitHub สร้าง Release ใหม่ให้เอง
+3. เปิดแอป → ช่อง SYSTEM UPDATE → "ตรวจหาอัปเดต" → "ดาวน์โหลดและติดตั้ง" (ติดตั้งทับ ข้อมูลทีวีที่จับคู่ไว้ไม่หาย)
+   ครั้งแรกมือถือจะขอสิทธิ์ "ติดตั้งแอปที่ไม่รู้จัก" ให้อนุญาต
 
 ## วิธีใช้
 - มือถือและทีวีต้องต่อไวไฟ/เน็ตวงเดียวกัน
