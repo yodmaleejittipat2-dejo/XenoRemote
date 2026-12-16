@@ -9,10 +9,11 @@ enum class ConnState { IDLE, CONNECTING, WAIT_APPROVAL, NEED_PAIRING, CONNECTED,
 
 enum class Screen { HOME, PAIR, REMOTE, SETTINGS }
 
-enum class ThemeId(val title: String, val desc: String) {
-    HACKER("Hacker", "ต้นฉบับ ดำ-เขียวนีออน โค้ดไหล"),
-    CLEAN("Clean Alien", "อ่านง่าย ปุ่มใหญ่ สะอาดตา"),
-    RED("RED ULTIMATE", "ร่างเอาจริง แดงเดือด จอกระตุก"),
+enum class ThemeId(val title: String, val desc: String, val clean: Boolean) {
+    HACKER("Hacker", "ต้นฉบับ ดำ-เขียวนีออน โค้ดไหล", false),
+    CLEAN("Clean Alien", "อ่านง่าย ปุ่มใหญ่ สะอาดตา โทนเขียว", true),
+    CLEAN_RED("Clean Red", "อ่านง่ายแบบ Clean แต่โทนแดงเข้ม", true),
+    RED("RED ULTIMATE", "ร่างเอาจริง แดงเดือด จอกระตุก", false),
 }
 
 enum class Cap { POINTER, TOAST, SCREEN_OFF, BROWSER }

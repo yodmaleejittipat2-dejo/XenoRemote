@@ -3,6 +3,7 @@ package com.jittipat.xenoremote
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.wifi.WifiManager
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -323,12 +324,17 @@ object Scanner {
             .firstOrNull()?.hostAddress
     }
 
+    fun defaultName(t: TvType, ip: String) =
+        (if (t == TvType.TCL) "TCL / Google TV" else "LG webOS") + " ($ip)"
+
+    fun isDefaultName(d: TvDevice) = d.name.endsWith("(${d.ip})")
+
     private fun open(host: String, port: Int): Boolean = try {
         Socket().use { it.connect(InetSocketAddress(host, port), 450); true }
     } catch (_: Exception) { false }
 
-    suspend fun scan(ctx: Context): List<TvDevice> = coroutineScope {
-        val me = localIp(ctx) ?: return@coroutineScope emptyList<TvDevice>()
+    private suspend fun portScan(ctx: Context): List<Pair<String, TvType>> = coroutineScope {
+        val me = localIp(ctx) ?: return@coroutineScope emptyList<Pair<String, TvType>>()
         val base = me.substringBeforeLast('.')
         val sem = Semaphore(64)
         (1..254).map { n ->
@@ -337,12 +343,32 @@ object Scanner {
                     val host = "$base.$n"
                     when {
                         host == me -> null
-                        open(host, 6466) -> TvDevice(host, TvType.TCL, "TCL / Google TV ($host)")
-                        open(host, 3000) -> TvDevice(host, TvType.LG, "LG webOS ($host)")
+                        open(host, 6466) -> host to TvType.TCL
+                        open(host, 3000) -> host to TvType.LG
                         else -> null
                     }
                 }
             }
         }.awaitAll().filterNotNull()
+    }
+
+    /** สแกนพอร์ต + ดึงชื่อทีวีจริงพร้อมกัน */
+    suspend fun scan(ctx: Context): List<TvDevice> = coroutineScope {
+        val lock = try {
+            (ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                .createMulticastLock("xeno-scan").apply { setReferenceCounted(false); acquire() }
+        } catch (_: Exception) { null }
+        try {
+            val names = async { try { Discovery.discover(ctx) } catch (_: Exception) { Discovery.Names(emptyMap(), emptyMap(), emptyMap()) } }
+            val ports = portScan(ctx)
+            val n = names.await()
+            val out = LinkedHashMap<String, TvDevice>()
+            for ((ip, t) in ports) out[ip] = TvDevice(ip, t, n.nameFor(ip, t) ?: defaultName(t, ip))
+            n.atv.forEach { (ip, nm) -> if (ip !in out) out[ip] = TvDevice(ip, TvType.TCL, nm) }
+            n.lg.forEach { (ip, nm) -> if (ip !in out) out[ip] = TvDevice(ip, TvType.LG, nm) }
+            out.values.toList()
+        } finally {
+            try { lock?.release() } catch (_: Exception) {}
+        }
     }
 }

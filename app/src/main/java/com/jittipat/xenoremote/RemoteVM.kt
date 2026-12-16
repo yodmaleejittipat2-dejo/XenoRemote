@@ -107,7 +107,7 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
     init {
         Theme.current = theme
         Theme.haptic = haptic
-        booting = bootFx && theme != ThemeId.CLEAN
+        booting = bootFx && !theme.clean
         val last = store.last
         val d = devices.firstOrNull { it.ip == last }
         if (d != null) connect(d)
@@ -170,6 +170,15 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
         addAndConnect(TvDevice(clean, type, "${type.label} ($clean)"))
     }
 
+    fun rename(d: TvDevice, name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        val nd = d.copy(name = n)
+        store.save(nd)
+        if (current?.ip == d.ip) current = current?.copy(name = n)
+        refresh()
+    }
+
     fun forget(d: TvDevice) {
         store.remove(d.ip)
         refresh()
@@ -190,6 +199,14 @@ class RemoteVM(app: Application) : AndroidViewModel(app) {
         found = emptyList()
         viewModelScope.launch {
             val r = try { Scanner.scan(ctx) } catch (_: Exception) { emptyList() }
+            // ทีวีที่บันทึกไว้ด้วยชื่อ IP → เปลี่ยนเป็นชื่อจริงของทีวีอัตโนมัติ
+            val saved = store.devices()
+            r.forEach { f ->
+                saved.firstOrNull { it.ip == f.ip }?.let { s ->
+                    if (Scanner.isDefaultName(s) && !Scanner.isDefaultName(f)) store.save(s.copy(name = f.name))
+                }
+            }
+            refresh()
             found = r
             scanning = false
         }

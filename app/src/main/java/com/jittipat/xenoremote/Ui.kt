@@ -431,15 +431,7 @@ fun HomeScreen(vm: RemoteVM) {
 
         Section("SAVED TARGETS // ทีวีที่บันทึกไว้")
         if (vm.devices.isEmpty()) T("ยังไม่มีทีวี — สแกนหรือเพิ่มด้วย IP ด้านล่าง", size = 12.sp, color = C.dim)
-        vm.devices.forEach { d ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).panel(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).clickable { vm.connect(d) }.padding(14.dp)) {
-                    T("▶ ${d.name}", size = 15.sp, color = C.key, bold = true)
-                    T(d.type.label + if (d.paired || d.clientKey.isNotBlank()) " · จำไว้แล้ว" else " · ยังไม่จับคู่", size = 11.sp, color = C.dim)
-                }
-                Box(Modifier.clickable { vm.forget(d) }.padding(16.dp)) { T("✕", size = 16.sp, color = C.red, bold = true) }
-            }
-        }
+        vm.devices.forEach { d -> SavedRow(vm, d) }
 
         if (vm.devices.size >= 2) BroadcastPanel(vm)
 
@@ -447,9 +439,16 @@ fun HomeScreen(vm: RemoteVM) {
         T("เปิดทีวีและเชื่อมไวไฟเครือข่ายเดียวกับมือถือก่อน", size = 11.sp, color = C.dim, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(6.dp))
         NeonButton(if (vm.scanning) "กำลังสแกน…" else "▶ สแกนหาทีวี", filled = true) { vm.scan() }
+        if (!vm.scanning && vm.found.isNotEmpty()) T("เจอ ${vm.found.size} เครื่อง — แตะเพื่อเชื่อมต่อ", size = 12.sp, color = C.dim, modifier = Modifier.padding(top = 8.dp).fillMaxWidth())
         vm.found.forEach { d ->
-            Box(Modifier.fillMaxWidth().padding(top = 6.dp).panel(C.cyan).clickable { vm.addAndConnect(d) }.padding(14.dp)) {
-                T("+ ${d.name}", size = 13.sp, color = C.cyan, bold = true)
+            val saved = vm.devices.any { it.ip == d.ip }
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp).panel(C.cyan).clickable { vm.addAndConnect(d) }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    T(d.name, size = 15.sp, color = C.cyan, bold = true)
+                    T("${d.type.label} · ${d.ip}", size = 11.sp, color = C.dim, mono = true)
+                }
+                T(if (saved) "บันทึกแล้ว" else "+ เพิ่ม", size = 12.sp, color = C.cyan, bold = true)
             }
         }
 
@@ -461,6 +460,31 @@ fun HomeScreen(vm: RemoteVM) {
         Spacer(Modifier.height(8.dp))
         NeonButton("+ เพิ่มและเชื่อมต่อ", color = C.cyan) { vm.addManual(ip, type) }
         Footer(vm)
+    }
+}
+
+@Composable
+fun SavedRow(vm: RemoteVM, d: TvDevice) {
+    var editing by remember { mutableStateOf(false) }
+    var name by remember(d.name) { mutableStateOf(d.name) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).panel()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).clickable { vm.connect(d) }.padding(14.dp)) {
+                T("▶ ${d.name}", size = 15.sp, color = C.key, bold = true)
+                T("${d.type.label} · ${d.ip}" + if (d.paired || d.clientKey.isNotBlank()) " · จำไว้แล้ว" else " · ยังไม่จับคู่",
+                    size = 11.sp, color = C.dim)
+            }
+            Box(Modifier.clickable { editing = !editing }.padding(horizontal = 10.dp, vertical = 16.dp)) {
+                T("✎", size = 16.sp, color = C.cyan, bold = true)
+            }
+            Box(Modifier.clickable { vm.forget(d) }.padding(16.dp)) { T("✕", size = 16.sp, color = C.red, bold = true) }
+        }
+        if (editing) {
+            Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field(name, { name = it.take(40) }, "ตั้งชื่อทีวี เช่น บ้านของฉัน")
+                NeonButton("บันทึกชื่อ", filled = true) { vm.rename(d, name); editing = false }
+            }
+        }
     }
 }
 
@@ -903,7 +927,7 @@ fun SettingsScreen(vm: RemoteVM) {
 
         Section("SYSTEM // ระบบ")
         Toggle("สั่นเมื่อกดปุ่ม", "ให้ความรู้สึกเหมือนกดรีโมตจริง", vm.haptic) { vm.changeHaptic(it) }
-        Toggle("แอนิเมชันบูตตอนเปิดแอป", "ฉากโหลดระบบ (ธีม Hacker / RED)", vm.bootFx) { vm.changeBootFx(it) }
+        Toggle("แอนิเมชันบูตตอนเปิดแอป", "ฉากโหลดระบบ (ธีม Hacker / RED ULTIMATE)", vm.bootFx) { vm.changeBootFx(it) }
 
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().panel().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
